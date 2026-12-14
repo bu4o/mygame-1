@@ -9,7 +9,6 @@ public enum WeaponRarity
     Legendary
 }
 
-// ÐžÑ€ÑƒÐ¶Ð¸Ðµ Ð² Ð¼Ð°Ð³Ð°Ð·Ð¸Ð½Ðµ: Ñ†ÐµÐ½Ð°, Ð¸ÐºÐ¾Ð½ÐºÐ¸ Ð¸ ÑƒÑ€Ð¾Ð²Ð½Ð¸ Ð°Ð¿Ð³Ñ€ÐµÐ¹Ð´Ð¾Ð². Ð¡Ð°Ð¼Ð¸ ÑÑ‚Ð°Ñ‚Ñ‹ Ð¸ ÑˆÐ°Ð³ Ð°Ð¿Ð³Ñ€ÐµÐ¹Ð´Ð° â€” Ð½Ð° GunWithTracer (Ð¿Ð¾Ð»Ðµ gun).
 public class Weapon : MonoBehaviour
 {
     public int weaponID;
@@ -23,65 +22,94 @@ public class Weapon : MonoBehaviour
     public float _toch;
     public float _range;
 
+    int dmgLvl, fireLvl, magLvl, tochLvl, rangeLvl, x2Lvl;
     public GunWithTracer gun;
 
-    [Header("ÐÐ¿Ð³Ñ€ÐµÐ¹Ð´Ñ‹")]
-    [Tooltip("ÐœÐ°ÐºÑÐ¸Ð¼Ð°Ð»ÑŒÐ½Ñ‹Ð¹ ÑƒÑ€Ð¾Ð²ÐµÐ½ÑŒ ÐºÐ°Ð¶Ð´Ð¾Ð³Ð¾ Ð°Ð¿Ð³Ñ€ÐµÐ¹Ð´Ð°")]
-    public int maxLevel = 5;
-
-    [Header("Ð‘Ð°Ð·Ð¾Ð²Ð°Ñ Ñ†ÐµÐ½Ð° Ð°Ð¿Ð³Ñ€ÐµÐ¹Ð´Ð° (ÑƒÑ€Ð¾Ð²ÐµÐ½ÑŒ 1)")]
+    // Áàçîâûå öåíû äëÿ êàæäîãî óëó÷øåíèÿ
     public int baseDamagePrice = 100;
     public int baseFireRatePrice = 150;
     public int baseMagazPrice = 120;
     public int baseTochPrice = 80;
     public int baseRangePrice = 100;
-    public int baseJamPrice = 100;
-    public int baseDurabilityPrice = 120;
     public int base2xPrice = 500;
 
-    [Tooltip("Ð’Ð¾ ÑÐºÐ¾Ð»ÑŒÐºÐ¾ Ñ€Ð°Ð· Ð´Ð¾Ñ€Ð¾Ð¶Ð°ÐµÑ‚ ÐºÐ°Ð¶Ð´Ñ‹Ð¹ ÑÐ»ÐµÐ´ÑƒÑŽÑ‰Ð¸Ð¹ ÑƒÑ€Ð¾Ð²ÐµÐ½ÑŒ")]
+    // Ìíîæèòåëü öåíû (1.5f èëè 2f íà òâîé âûáîð)
     public float priceMultiplier = 1.5f;
 
-    int dmgLvl, fireLvl, magLvl, tochLvl, rangeLvl, jamLvl, durLvl, x2Lvl;
+    // Ìåòîäû äëÿ ïîëó÷åíèÿ òåêóùåé öåíû êàæäîãî óëó÷øåíèÿ
+    public int GetDamagePrice() => Mathf.RoundToInt(baseDamagePrice * Mathf.Pow(priceMultiplier, dmgLvl));
+    public int GetFireRatePrice() => Mathf.RoundToInt(baseFireRatePrice * Mathf.Pow(priceMultiplier, fireLvl));
+    public int GetMagazPrice() => Mathf.RoundToInt(baseMagazPrice * Mathf.Pow(priceMultiplier, magLvl));
+    public int GetTochPrice() => Mathf.RoundToInt(baseTochPrice * Mathf.Pow(priceMultiplier, tochLvl));
+    public int GetRangePrice() => Mathf.RoundToInt(baseRangePrice * Mathf.Pow(priceMultiplier, rangeLvl));
+    public int Get2xPrice() => Mathf.RoundToInt(base2xPrice * Mathf.Pow(priceMultiplier, x2Lvl));
 
-    int Price(int basePrice, int lvl) => Mathf.RoundToInt(basePrice * Mathf.Pow(priceMultiplier, lvl));
-
-    public int GetDamagePrice() => Price(baseDamagePrice, dmgLvl);
-    public int GetFireRatePrice() => Price(baseFireRatePrice, fireLvl);
-    public int GetMagazPrice() => Price(baseMagazPrice, magLvl);
-    public int GetTochPrice() => Price(baseTochPrice, tochLvl);
-    public int GetRangePrice() => Price(baseRangePrice, rangeLvl);
-    public int GetJamPrice() => Price(baseJamPrice, jamLvl);
-    public int GetDurabilityPrice() => Price(baseDurabilityPrice, durLvl);
-    public int Get2xPrice() => Price(base2xPrice, x2Lvl);
-
+    // Ìåòîäû äëÿ ïîëó÷åíèÿ òåêóùåãî óðîâíÿ
     public int GetDamageLvl() => dmgLvl;
     public int GetFireRateLvl() => fireLvl;
     public int GetMagazLvl() => magLvl;
     public int GetTochLvl() => tochLvl;
     public int GetRangeLvl() => rangeLvl;
-    public int GetJamLvl() => jamLvl;
-    public int GetDurabilityLvl() => durLvl;
     public int Get2xLvl() => x2Lvl;
 
-    public bool CanAddDamage() => dmgLvl < maxLevel;
-    public bool CanAddFireRate() => fireLvl < maxLevel;
-    public bool CanAddMagaz() => magLvl < maxLevel;
-    public bool CanAddToch() => tochLvl < maxLevel && gun.spreadAngle > 0f;
-    public bool CanAddRange() => rangeLvl < maxLevel;
-    public bool CanAddJam() => jamLvl < maxLevel && gun.jamChance > 0f;
-    public bool CanAddDurability() => durLvl < maxLevel;
+    public void AddDamagePassive()
+    {
+        if (dmgLvl < 5)
+        {
+            gun.AddDamagePassive();
+            dmgLvl++;
+        }
+    }
+
+    public void AddFireRatePassive()
+    {
+        if (fireLvl < 5)
+        {
+            gun.AddFireRatePassive();
+            fireLvl++;
+        }
+    }
+
+    public void AddMagazPassive()
+    {
+        if (magLvl < 5)
+        {
+            gun.AddMagazPassive();
+            magLvl++;
+        }
+    }
+
+    public void AddTochnostPassive()
+    {
+        if (tochLvl < 5)
+        {
+            gun.AddTochnostPassive();
+            tochLvl++;
+        }
+    }
+
+    public void AddRangePassive()
+    {
+        if (rangeLvl < 5)
+        {
+            gun.AddRangePassive();
+            rangeLvl++;
+        }
+    }
+
+    public void Add2xPassive()
+    {
+        if (x2Lvl < 1)
+        {
+            gun.Add2xPassive();
+            x2Lvl++;
+        }
+    }
+
+    public bool CanAddDamage() => dmgLvl < 5;
+    public bool CanAddFireRate() => fireLvl < 5;
+    public bool CanAddMagaz() => magLvl < 5;
+    public bool CanAddToch() => tochLvl < 5;
+    public bool CanAddRange() => rangeLvl < 5;
     public bool CanAdd2x() => x2Lvl < 1;
-
-    public void AddDamagePassive() { if (CanAddDamage()) { gun.AddDamagePassive(); dmgLvl++; } }
-    public void AddFireRatePassive() { if (CanAddFireRate()) { gun.AddFireRatePassive(); fireLvl++; } }
-    public void AddMagazPassive() { if (CanAddMagaz()) { gun.AddMagazPassive(); magLvl++; } }
-    public void AddTochnostPassive() { if (CanAddToch()) { gun.AddTochnostPassive(); tochLvl++; } }
-    public void AddRangePassive() { if (CanAddRange()) { gun.AddRangePassive(); rangeLvl++; } }
-    public void AddJamPassive() { if (CanAddJam()) { gun.AddJamPassive(); jamLvl++; } }
-    public void AddDurabilityPassive() { if (CanAddDurability()) { gun.AddDurabilityPassive(); durLvl++; } }
-    public void Add2xPassive() { if (CanAdd2x()) { gun.Add2xPassive(); x2Lvl++; } }
-
-    // ÐŸÑƒÑˆÐºÐ° ÑÐ»Ð¾Ð¼Ð°Ð»Ð°ÑÑŒ â€” Ð°Ð¿Ð³Ñ€ÐµÐ¹Ð´Ñ‹ Ð¿Ñ€Ð¾Ð¿Ð°Ð´Ð°ÑŽÑ‚ Ð²Ð¼ÐµÑÑ‚Ðµ Ñ Ð½ÐµÐ¹.
-    public void ResetLevels() => dmgLvl = fireLvl = magLvl = tochLvl = rangeLvl = jamLvl = durLvl = x2Lvl = 0;
 }

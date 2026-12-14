@@ -18,7 +18,7 @@ MonoBehaviour:
     value: 1
   intensity:
     overrideState: 1
-    value: 1000007.5
+    value: 1000008.8
   threshold:
     overrideState: 1
     value: 0
@@ -87,7 +87,7 @@ MonoBehaviour:
     value: 4
   color:
     overrideState: 1
-    value: {r: 0, g: 0, b: 0, a: 1}
+    value: {r: 0.41198674, g: 0.6037736, b: 0, a: 1}
   ambientOnly:
     overrideState: 1
     value: 1

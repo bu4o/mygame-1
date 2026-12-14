@@ -1,90 +1,52 @@
-﻿using UnityEngine;
-using UnityEngine.InputSystem;
-using UnityEngine.Serialization;
+using System.Collections;
+using UnityEngine;
 using UnityEngine.UI;
 
-// Пушка висит над игроком и смотрит туда, куда смотрит прицел (центр экрана).
-// ЛКМ (или правый курок геймпада) — огонь, зажатие — очередь. Выстрел мгновенный (луч), виден трассер.
-// Статы настраиваются в инспекторе: дальность, урон, скорострельность, разброс, шанс клина, прочность.
 public class GunWithTracer : MonoBehaviour
 {
-    // Пушка, которая сейчас в руках (для HUD).
-    public static GunWithTracer Active { get; private set; }
-
-    [Header("Ссылки")]
+    [Header("References")]
     public Transform muzzlePoint;
     public ParticleSystem muzzleFlash;
+    public GameObject bulletPrefab;
     public Player player;
+
+    [Header("Gun Rotation")]
     public Transform gunPivot;
-    [Tooltip("Скорость поворота пушки к прицелу")]
-    public float rotateSpeed = 20f;
-
+    public float rotateSpeed = 5f;
+    public float aimThreshold = 10f;        // ФИКС: было 5f — слишком строго, Slerp не успевал
     [Header("Гильзы")]
-    public GameObject shellPrefab;
-    public Transform shellEjectPoint;
-    public float shellForce = 3f;
-    public float shellTorque = 5f;
-
-    [Header("Статы")]
-    [Tooltip("Дальность выстрела, м")]
-    [FormerlySerializedAs("autoShootDistance")]
-    public float shootRange = 15f;
-    [Tooltip("Урон за попадание")]
-    public float damage = 25f;
-    [Tooltip("Скорострельность: секунд между выстрелами (меньше = быстрее)")]
+    public GameObject shellPrefab;        // prefab гильзы
+    public Transform shellEjectPoint;     // точка выброса (сбоку от затвора)
+    public float shellForce = 3f;         // сила выброса
+    public float shellTorque = 5f;        // вращение гильзы
+    [Header("Settings")]
+    public float range = 100f;
     public float fireRate = 0.2f;
-    [Tooltip("Разброс: максимальное отклонение пули от прицела, градусы")]
-    public float spreadAngle = 5f;
-    [Tooltip("На сколько градусов растёт разброс за каждый выстрел подряд")]
-    public float spreadPerShot = 1f;
-    [Tooltip("Максимум, на который разброс может вырасти от стрельбы, градусы")]
-    public float maxSpreadBloom = 5f;
-    [Tooltip("Как быстро разброс возвращается к базовому, градусов в секунду")]
-    public float spreadRecovery = 8f;
-    [Tooltip("Шанс клина на каждый выстрел, %")]
-    [Range(0f, 100f)] public float jamChance = 2f;
-    [Tooltip("Сколько секунд пушка не стреляет после клина")]
-    public float jamDuration = 5f;
-    [Tooltip("Максимальная прочность. На нуле пушка ломается и пропадает")]
-    public float maxDurability = 300f;
-    [Tooltip("Сколько прочности тратит один выстрел")]
-    public float durabilityPerShot = 1f;
-    [Tooltip("Текущая прочность (в игре)")]
-    public float durability = -1f;
+    public float damage = 25f;
+    public float bulletSpeed = 120f;
     public float bullets;
     public float Magaz;
-    [Tooltip("Время перезарядки, сек")]
-    public float reloadTime = 2f;
 
-    [Header("Эффекты")]
-    public Color tracerColor = new Color(1f, 0.8f, 0.45f);
-    [Tooltip("Цвет металла для обломков при поломке")]
-    public Color metalColor = new Color(0.35f, 0.35f, 0.38f);
-    [Tooltip("Отдача: насколько пушка дёргается вверх, градусы")]
-    public float recoilKick = 6f;
-
-    [Header("Рикошет (пассивка)")]
+    [Header("Auto Aim")]
+    public float autoShootDistance = 15f;
     public LayerMask enemyMask;
+
+    [Header("Accuracy / Spread")]
+    public float spreadAngle = 5f;
+
+    [Header("Ricochet")]
     public int currentRicochets = 0;
     public float currentRicochetChance = 0f;
     public float ricochetSearchRadius = 15f;
 
-    [Header("Шаг апгрейда за уровень")]
-    public float addDamage;
-    [Tooltip("На сколько секунд уменьшается пауза между выстрелами")]
+    [Header("Passives")]
     public float addFirerate;
+    public float addDamage;
     public float addMagaz;
-    [Tooltip("На сколько градусов уменьшается разброс")]
-    public float addTochnost = 1f;
-    [Tooltip("На сколько метров растёт дальность")]
-    public float addRange = 1f;
-    [Tooltip("На сколько % уменьшается шанс клина")]
-    public float addJam = 0.5f;
-    [Tooltip("На сколько растёт максимальная прочность")]
-    public float addDurability = 50f;
+    public float addTochnost;
+    public float addRange;
     public float add2x;
 
-    [Header("Счётчики апгрейдов (для UI)")]
     public float maxFireRate;
     public float maxDamaged;
     public float maxMagaz;
@@ -108,285 +70,198 @@ public class GunWithTracer : MonoBehaviour
     public AudioSource shootSound;
     public AudioClip shootClip;
 
-    public bool IsJammed => Time.time < jammedUntil;
-    public float JamTimeLeft => Mathf.Max(0f, jammedUntil - Time.time);
-    // Текущий разброс с учётом стрельбы — им стреляем и его показывает прицел.
-    public float CurrentSpread => spreadAngle + spreadBloom;
-    float spreadBloom;
+    private float nextFireTime;
+    private Transform autoTarget;
+    private float timerOff;
+    private bool isAimedAtTarget = false;
 
-    float nextFireTime;
-    float jammedUntil;
-    float nextJamSmoke;
-    float lastShotTime = -100f;
-    bool isReloading;
-    Vector3 aimPoint;
-    Stats baseStats;
-    bool baseSaved;
-
-    struct Stats { public float range, damage, fireRate, spread, jam, maxDur, magaz; }
-
-    static readonly RaycastHit[] hitBuf = new RaycastHit[32];
-
-    void Awake()
-    {
-        SaveBase();
-        if (durability < 0f) durability = maxDurability;
-        if (player == null) player = GetComponentInParent<Player>();
-    }
-
-    void OnEnable()
-    {
-        if (muzzlePoint != null) Active = this;
-    }
-
-    void OnDisable()
-    {
-        if (Active == this) Active = null;
-        CancelInvoke(nameof(reload));
-        isReloading = false;
-    }
+    // ФИКС: флаг чтобы Invoke("reload") не спамил каждый кадр
+    private bool isReloading = false;
 
     void Update()
     {
-        if (muzzlePoint == null) return;
+        if (Bullets != null)
+            Bullets.text = bullets.ToString();
 
-        if (Bullets != null) Bullets.text = bullets.ToString();
-
+        // ФИКС: проверяем isReloading чтобы не вызывать Invoke каждый кадр
         if (bullets <= 0 && !isReloading)
         {
             isReloading = true;
-            Invoke(nameof(reload), reloadTime);
+            Invoke("reload", 2f);
         }
 
-        spreadBloom = Mathf.MoveTowards(spreadBloom, 0f, spreadRecovery * Time.deltaTime);
-        UpdateAim();
-        RotateGun();
-        UpdateJam();
-        if (WantsFire()) TryShoot();
-
-        if (amoInf != null) amoInf.SetActive(Time.time - lastShotTime < 5f || isReloading);
+        FindAutoTarget();
+        RotateGunToTarget();
+        TryShoot();
         UpdateUI();
-        GunHud.Draw(this);
     }
 
-    // ---------------------------------------------------------------- прицел
-
-    void UpdateAim()
+    void FindAutoTarget()
     {
-        Vector3 near = gunPivot != null ? gunPivot.position : transform.position;
-        if (!AimCursor.TryGetAimRay(near, out Ray ray))
+        Collider[] hits = Physics.OverlapSphere(transform.position, autoShootDistance, enemyMask);
+        float minDist = Mathf.Infinity;
+        autoTarget = null;
+
+        foreach (var hit in hits)
         {
-            aimPoint = muzzlePoint.position + transform.forward * shootRange;
+            float dist = Vector3.Distance(transform.position, hit.transform.position);
+            if (dist < minDist)
+            {
+                minDist = dist;
+                autoTarget = hit.transform;
+            }
+        }
+
+        // ФИКС: timerOff считается только когда цели нет
+        if (autoTarget != null)
+        {
+            amoInf.SetActive(true);
+            timerOff = 0f;
+        }
+        else
+        {
+            timerOff += Time.deltaTime;
+            if (timerOff >= 5f)
+                amoInf.SetActive(false);
+        }
+    }
+
+    void RotateGunToTarget()
+    {
+        if (gunPivot == null || autoTarget == null)
+        {
+            isAimedAtTarget = false;
             return;
         }
-        aimPoint = Cast(ray.origin, ray.direction, 500f, out RaycastHit hit) ? hit.point : ray.GetPoint(500f);
+
+        Vector3 dirToTarget = autoTarget.position - gunPivot.position;
+
+        if (dirToTarget.sqrMagnitude < 0.001f)
+        {
+            isAimedAtTarget = false;
+            return;
+        }
+
+        Quaternion targetRotation = Quaternion.LookRotation(dirToTarget);
+
+        gunPivot.rotation = Quaternion.Slerp(
+            gunPivot.rotation,
+            targetRotation,
+            Time.deltaTime * rotateSpeed
+        );
+
+        float angleToTarget = Quaternion.Angle(gunPivot.rotation, targetRotation);
+        isAimedAtTarget = angleToTarget <= aimThreshold;
     }
-
-    void RotateGun()
-    {
-        Transform pivot = gunPivot != null ? gunPivot : transform;
-        Vector3 dir = aimPoint - pivot.position;
-        if (dir.sqrMagnitude < 0.001f) return;
-
-        Quaternion target = Quaternion.LookRotation(dir);
-        pivot.rotation = Quaternion.Slerp(pivot.rotation, target, 1f - Mathf.Exp(-rotateSpeed * Time.deltaTime));
-
-        if (IsJammed)   // пушку трясёт, пока заклинило
-            pivot.rotation *= Quaternion.Euler(Random.Range(-1.5f, 1.5f), Random.Range(-1.5f, 1.5f), Random.Range(-3f, 3f));
-    }
-
-    static bool WantsFire()
-    {
-        if (!AimCursor.Aiming) return false;
-        var mouse = Mouse.current;
-        var pad = Gamepad.current;
-        return (mouse != null && mouse.leftButton.isPressed) || (pad != null && pad.rightTrigger.isPressed);
-    }
-
-    // ---------------------------------------------------------------- стрельба
 
     void TryShoot()
     {
+        if (!isAimedAtTarget) return;
+        if (autoTarget == null) return;
         if (Time.time < nextFireTime) return;
-        if (IsJammed) return;
         if (bullets < 1) return;
 
-        nextFireTime = Time.time + fireRate;
+        // ФИКС: проверяем что цель не за препятствием
+        Vector3 aimPoint = autoTarget.position + Vector3.up * 1f;
+        Vector3 dirToTarget = (aimPoint - muzzlePoint.position).normalized;
+        float distToTarget = Vector3.Distance(muzzlePoint.position, aimPoint);
 
-        if (Random.value * 100f < jamChance)
+        if (Physics.Raycast(muzzlePoint.position, dirToTarget, out RaycastHit hit, distToTarget))
         {
-            jammedUntil = Time.time + jamDuration;
-            GunFx.Jam(muzzlePoint.position, muzzlePoint.forward);
-            GunHud.Message("КЛИН!", new Color(1f, 0.45f, 0.2f), 1.2f);
-            return;
+            // Если луч попал не в зомби — значит что-то мешает, не стреляем
+            if (!hit.collider.CompareTag("Zombie")) return;
         }
 
+        nextFireTime = Time.time + fireRate;
         Shoot();
-
-        durability -= durabilityPerShot;
-        if (durability <= 0f) BreakGun();
     }
 
     void Shoot()
     {
+        if (muzzleFlash != null)
+            muzzleFlash.Play();
+
+      
+
         bullets--;
-        lastShotTime = Time.time;
-
-        Vector3 origin = muzzlePoint.position;
-        Vector3 dir = ApplySpread((aimPoint - origin).normalized, CurrentSpread);
-        spreadBloom = Mathf.Min(spreadBloom + spreadPerShot, maxSpreadBloom);
-
-        if (muzzleFlash != null) muzzleFlash.Play();
-        GunFx.MuzzleFlash(origin, dir, tracerColor);
-        if (shootSound != null && shootClip != null) shootSound.PlayOneShot(shootClip);
-        EjectShell();
-
-        Transform pivot = gunPivot != null ? gunPivot : transform;
-        pivot.rotation *= Quaternion.Euler(-recoilKick, Random.Range(-recoilKick, recoilKick) * 0.3f, 0f);
-        GunHud.Kick(4f);
-
-        Vector3 end = origin + dir * shootRange;
-        if (Cast(origin, dir, shootRange, out RaycastHit hit))
+        if (shellPrefab != null && shellEjectPoint != null)
         {
-            end = hit.point;
-            Health hp = hit.collider.CompareTag("Zombie") ? hit.collider.GetComponentInParent<Health>() : null;
-            if (hp != null)
+            GameObject shell = Instantiate(shellPrefab, shellEjectPoint.position, shellEjectPoint.rotation);
+            Rigidbody shellRb = shell.GetComponent<Rigidbody>();
+            if (shellRb != null)
             {
-                GunFx.ImpactFlesh(hit.point, dir);
-                GunHud.Hit();
-                Ricochet(hp, hit.point, damage);
-                hp.TakeDamage(damage);
+                // Выбрасываем вправо и немного вверх от точки выброса
+                Vector3 ejectDir = shellEjectPoint.right + shellEjectPoint.up * 0.5f;
+                shellRb.linearVelocity = ejectDir * shellForce;
+                // Случайное вращение для реализма
+                shellRb.angularVelocity = new Vector3(
+                    Random.Range(-shellTorque, shellTorque),
+                    Random.Range(-shellTorque, shellTorque),
+                    Random.Range(-shellTorque, shellTorque)
+                );
             }
-            else
-            {
-                GunFx.ImpactWorld(hit.point, hit.normal);
-            }
+            // Уничтожаем гильзу через 3 секунды
+            Destroy(shell, 5f);
         }
-        GunFx.Shot(origin, end, tracerColor);
+        if (shootSound != null && shootClip != null)
+            shootSound.PlayOneShot(shootClip);
+
+        Vector3 aimPoint = autoTarget.position + Vector3.up * 0.9f; // 1f = примерно центр тела
+        Vector3 shootDir = (aimPoint - muzzlePoint.position).normalized;
+        // Разброс растёт с дистанцией: вблизи почти точно, далеко — сильный разброс
+        float dist = Vector3.Distance(muzzlePoint.position, autoTarget.position);
+        float dynamicSpread = spreadAngle * (dist / autoShootDistance);
+        shootDir = ApplySpread(shootDir, dynamicSpread);
+
+        GameObject bullet = Instantiate(bulletPrefab, muzzlePoint.position, Quaternion.LookRotation(shootDir));
+
+        // ФИКС: игнорируем коллизию пули с самим игроком чтобы пуля не билась о него
+        if (player != null)
+        {
+            Collider bulletCol = bullet.GetComponent<Collider>();
+            Collider playerCol = player.GetComponent<Collider>();
+            if (bulletCol != null && playerCol != null)
+                Physics.IgnoreCollision(bulletCol, playerCol);
+        }
+
+        Rigidbody rb = bullet.GetComponent<Rigidbody>();
+        if (rb != null)
+            rb.linearVelocity = shootDir * bulletSpeed;
+
+        Bullet bulletScript = bullet.GetComponent<Bullet>();
+        if (bulletScript != null)
+        {
+            bulletScript.damage = damage;
+            bulletScript.SetRicochetStats(
+                currentRicochets,
+                currentRicochetChance,
+                enemyMask,
+                ricochetSearchRadius,
+                bulletSpeed
+            );
+        }
+
+        // ФИКС: трассер убран отсюда — он создаётся внутри Bullet.cs чтобы не было дублирования
     }
 
-    // Пассивка рикошета: пуля перескакивает на ближайшего зомби с половиной урона.
-    void Ricochet(Health first, Vector3 from, float dmg)
-    {
-        Health last = first;
-        for (int i = 0; i < currentRicochets; i++)
-        {
-            if (Random.value > Mathf.Clamp01(currentRicochetChance)) return;
-            dmg *= 0.5f;
-            Health next = null;
-            float best = float.MaxValue;
-            foreach (var c in Physics.OverlapSphere(from, ricochetSearchRadius, enemyMask))
-            {
-                if (!c.CompareTag("Zombie")) continue;
-                var h = c.GetComponentInParent<Health>();
-                if (h == null || h == last || h == first || h.hp <= 0) continue;
-                float d = (c.transform.position - from).sqrMagnitude;
-                if (d < best) { best = d; next = h; }
-            }
-            if (next == null) return;
-            Vector3 to = next.transform.position + Vector3.up;
-            GunFx.Shot(from, to, tracerColor);
-            GunFx.ImpactFlesh(to, (to - from).normalized);
-            next.TakeDamage(dmg);
-            from = to;
-            last = next;
-        }
-    }
-
-    // Ближайшее попадание, кроме самого игрока и триггеров.
-    bool Cast(Vector3 origin, Vector3 dir, float dist, out RaycastHit best)
-    {
-        best = default;
-        int n = Physics.RaycastNonAlloc(origin, dir, hitBuf, dist, ~0, QueryTriggerInteraction.Ignore);
-        float bestD = float.MaxValue;
-        Transform self = player != null ? player.transform : transform.root;
-        for (int i = 0; i < n; i++)
-        {
-            if (hitBuf[i].transform.IsChildOf(self)) continue;
-            if (hitBuf[i].distance < bestD) { bestD = hitBuf[i].distance; best = hitBuf[i]; }
-        }
-        return bestD < float.MaxValue;
-    }
-
-    // Равномерно по кругу внутри конуса spread градусов.
-    public static Vector3 ApplySpread(Vector3 direction, float angle)
+    Vector3 ApplySpread(Vector3 direction, float angle)
     {
         if (angle <= 0f) return direction;
-        Vector2 r = Random.insideUnitCircle * Mathf.Tan(angle * Mathf.Deg2Rad);
-        Vector3 right = Vector3.Cross(Vector3.up, direction);
-        if (right.sqrMagnitude < 0.0001f) right = Vector3.right;
-        right.Normalize();
-        Vector3 up = Vector3.Cross(direction, right);
-        return (direction + right * r.x + up * r.y).normalized;
-    }
-
-    void EjectShell()
-    {
-        if (shellPrefab == null || shellEjectPoint == null) return;
-        GameObject shell = Instantiate(shellPrefab, shellEjectPoint.position, shellEjectPoint.rotation);
-        Rigidbody rb = shell.GetComponent<Rigidbody>();
-        if (rb != null)
-        {
-            rb.linearVelocity = (shellEjectPoint.right + shellEjectPoint.up * 0.5f) * shellForce;
-            rb.angularVelocity = Random.insideUnitSphere * shellTorque;
-        }
-        Destroy(shell, 5f);
-    }
-
-    // ---------------------------------------------------------------- клин и поломка
-
-    void UpdateJam()
-    {
-        if (!IsJammed || Time.time < nextJamSmoke) return;
-        nextJamSmoke = Time.time + 0.12f;
-        GunFx.JamSmoke(muzzlePoint.position);
-    }
-
-    void BreakGun()
-    {
-        Vector3 pos = gunPivot != null ? gunPivot.position : transform.position;
-        GunFx.Break(pos, metalColor);
-        GunHud.Message("ОРУЖИЕ СЛОМАНО", new Color(1f, 0.3f, 0.2f), 2.5f);
-
-        ResetToBase();   // если купят снова — будет новая пушка без апгрейдов
-        var wm = FindAnyObjectByType<WeaponManager>();
-        if (wm != null) wm.BreakWeapon(this);
-        else gameObject.SetActive(false);
-    }
-
-    void SaveBase()
-    {
-        if (baseSaved) return;
-        baseSaved = true;
-        baseStats = new Stats { range = shootRange, damage = damage, fireRate = fireRate, spread = spreadAngle, jam = jamChance, maxDur = maxDurability, magaz = Magaz };
-    }
-
-    public void ResetToBase()
-    {
-        shootRange = baseStats.range; damage = baseStats.damage; fireRate = baseStats.fireRate;
-        spreadAngle = baseStats.spread; jamChance = baseStats.jam; maxDurability = baseStats.maxDur;
-        Magaz = baseStats.magaz;
-        durability = maxDurability;
-        bullets = Magaz;
-        jammedUntil = 0f;
-        spreadBloom = 0f;
-        maxDamaged = maxFireRate = maxMagaz = maxTochnost = maxRange = max2x = 0f;
-        if (activka2x) activka2x.SetActive(false);
-
-        if (WeaponShopManager.Instance != null)
-        {
-            var w = WeaponShopManager.Instance.allWeapons.Find(x => x != null && x.gun == this);
-            if (w != null) w.ResetLevels();
-        }
+        float spreadX = Random.Range(-angle, angle);
+        float spreadY = Random.Range(-angle, angle);
+        return Quaternion.Euler(spreadY, spreadX, 0) * direction;
     }
 
     public void reload()
     {
+        if (bullets == Magaz)
+        {
+            isReloading = false;
+            return;
+        }
         bullets = Magaz;
-        isReloading = false;
+        isReloading = false;  // ФИКС: сбрасываем флаг после перезарядки
     }
-
-    // ---------------------------------------------------------------- UI и апгрейды
 
     void UpdateUI()
     {
@@ -405,12 +280,11 @@ public class GunWithTracer : MonoBehaviour
         if (UItochnost) UItochnost.SetActive(maxTochnost >= 1);
     }
 
-    public void AddDamagePassive() { damage += addDamage; maxDamaged++; }
-    public void AddFireRatePassive() { fireRate = Mathf.Max(0.03f, fireRate - addFirerate); maxFireRate++; }
-    public void AddMagazPassive() { Magaz += addMagaz; bullets = Magaz; maxMagaz++; }
-    public void AddTochnostPassive() { spreadAngle = Mathf.Max(0f, spreadAngle - addTochnost); maxTochnost++; }
-    public void AddRangePassive() { shootRange += addRange; maxRange++; }
-    public void AddJamPassive() { jamChance = Mathf.Max(0f, jamChance - addJam); }
-    public void AddDurabilityPassive() { maxDurability += addDurability; durability += addDurability; }
-    public void Add2xPassive() { max2x++; if (activka2x) activka2x.SetActive(true); }
+    // Пассивки
+    public void AddDamagePassive() { damage += addDamage; UIdmg.SetActive(true); maxDamaged++; }
+    public void AddFireRatePassive() { fireRate -= addFirerate; UIfireRate.SetActive(true); maxFireRate++; }
+    public void AddMagazPassive() { Magaz += addMagaz; bullets = Magaz; UImag.SetActive(true); maxMagaz++; }
+    public void AddTochnostPassive() { spreadAngle -= 2; UItochnost.SetActive(true); maxTochnost++; }
+    public void AddRangePassive() { autoShootDistance += 1.5f; UIrange.SetActive(true); maxRange++; }
+    public void Add2xPassive() { max2x++; activka2x.SetActive(true); }
 }

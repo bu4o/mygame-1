@@ -1,6 +1,5 @@
 using UnityEngine;
 using System.Collections;
-using System.Collections.Generic;
 
 // Оптимизированный ИИ орды без NavMesh.
 // Сохранены: прыжки, карабканье по стенам, движение по склонам,
@@ -8,19 +7,20 @@ using System.Collections.Generic;
 // Игрок всегда является целью: проверки линии видимости удалены.
 // Добавлено: режим кастера (stopDistance) и блокировка движения на время каста (castLocked),
 // которые использует ZombieSummoner.
-// Своих Update/FixedUpdate у зомби нет: это «пустышка» с настройками и состоянием,
-// всю орду одним проходом ведёт ZombieHorde (Tick / FixedTick). Настройки у каждого шаблона свои —
-// отсюда разнообразие зомби (скорость, урон, прыжки, кастеры), менеджер его не трогает.
 [RequireComponent(typeof(Rigidbody), typeof(CapsuleCollider))]
 public class ZombieFollow : MonoBehaviour
 {
-    // Все активные зомби — их перебирает ZombieHorde.
-    public static readonly List<ZombieFollow> All = new List<ZombieFollow>(1024);
-
     [Header("Ссылки")]
     public Transform player;
     public Health zhp;
     public Animator anim;
+
+    [Header("Поиск игрока по тегу")]
+    [Tooltip("Тег объекта игрока в Unity. По умолчанию Player.")]
+    public string playerTag = "Player";
+    [Min(0.1f)] public float playerSearchInterval = 2f;
+    private float nextPlayerSearch;
+    private bool playerLayerFiltered;
 
     [Header("Скорость")]
     public float minSpeed = 2.5f;
@@ -62,14 +62,6 @@ public class ZombieFollow : MonoBehaviour
     [Min(0.2f)] public float stuckLimit = 1.2f;
     [Tooltip("Разносит проверку препятствий разных зомби по времени.")]
     public bool staggerChecks = true;
-    [Tooltip("Дальше этой дистанции от игрока проверки земли/препятствий делаются реже.")]
-    public float farDistance = 30f;
-    [Tooltip("Во сколько раз реже проверки у дальних зомби.")]
-    [Min(1f)] public float farCheckMultiplier = 3f;
-    [Tooltip("Склеить меши модели в один + LODGroup + отсечение анимации вне камеры.")]
-    public bool optimizeModel = true;
-    [Tooltip("Дальше этого радиуса от игрока зомби рисуется простым кубом: модель скрыта, аниматор выключен.")]
-    public float impostorDistance = 40f;
 
     [Header("Склоны и ступеньки")]
     public float stepHeight = 0.4f;
@@ -160,9 +152,6 @@ public class ZombieFollow : MonoBehaviour
     private float nextSafePosTime;
     private Vector3 lastSafePosition;
     private bool layerFilteringReady;
-    private float lod = 1f;
-    private Renderer[] skins;
-    private bool impostor;
 
     private static PhysicsMaterial sharedNoFriction;
 
@@ -193,11 +182,10 @@ public class ZombieFollow : MonoBehaviour
         // Не позволяем физическим проверкам считать игрока препятствием для прыжка/обхода.
         // Все дочерние коллайдеры игрока тоже должны быть на его слое.
         if (player != null)
+        {
             environmentMask &= ~(1 << player.gameObject.layer);
-
-        // Соседи по орде — не препятствия: иначе в толпе зомби обходят, перепрыгивают и залезают
-        // друг на друга (гора зомби), а лучи/капсулы зря упираются в соседей.
-        environmentMask &= ~(1 << gameObject.layer);
+            playerLayerFiltered = true;
+        }
 
         layerFilteringReady = zombieMask.value != 0;
         if (layerFilteringReady)
@@ -243,43 +231,34 @@ public class ZombieFollow : MonoBehaviour
         }
     }
 
-    private void Start()
+    private void FindPlayerByTag()
     {
-        // В Start, а не в Awake: Animator модели к этому моменту уже инициализирован.
-        if (optimizeModel) ZombieLod.Apply(gameObject);
-        skins = GetComponentsInChildren<SkinnedMeshRenderer>(true);
-        if (anim != null) anim.keepAnimatorStateOnDisable = true; // вернулся из куба — продолжает ту же анимацию
-    }
+        if (player != null || Time.time < nextPlayerSearch)
+            return;
 
-    // Вызывается из ZombieHorde раз в кадр: true — зомби далеко и рисуется кубом.
-    internal bool UpdateImpostor()
-    {
-        if (skins == null || player == null) return false;
-        float r = impostor ? impostorDistance - 3f : impostorDistance; // запас 3 м, чтобы на границе не мигал
-        bool far = Flat(player.position - transform.position).sqrMagnitude > r * r;
-        if (far != impostor)
+        nextPlayerSearch = Time.time + Mathf.Max(0.1f, playerSearchInterval);
+
+        if (string.IsNullOrWhiteSpace(playerTag))
+            return;
+
+        GameObject foundPlayer = GameObject.FindGameObjectWithTag(playerTag);
+        if (foundPlayer == null)
+            return;
+
+        player = foundPlayer.transform;
+
+        // Исключаем слой игрока из физических проверок окружения один раз.
+        if (!playerLayerFiltered)
         {
-            impostor = far;
-            if (anim != null) anim.enabled = !far;
-            foreach (var s in skins) if (s != null) s.forceRenderingOff = far;
+            environmentMask &= ~(1 << foundPlayer.layer);
+            playerLayerFiltered = true;
         }
-        return far;
     }
 
-    internal Matrix4x4 ImpostorMatrix => Matrix4x4.TRS(col.bounds.center,
-        transform.rotation, new Vector3(radius * 2f, height, radius * 2f));
-
-    private void OnEnable()
+    private void Update()
     {
-        All.Add(this);
-        ZombieHorde.Ensure();
-    }
+        FindPlayerByTag();
 
-    private void OnDisable() => All.Remove(this);
-
-    // Вызывается из ZombieHorde раз в кадр (бывший Update).
-    internal void Tick()
-    {
         if (player == null || isKnocked || isInKnockback)
             return;
 
@@ -307,34 +286,7 @@ public class ZombieFollow : MonoBehaviour
         }
     }
 
-    // Шаг 1 физтика (ZombieHorde): нужен ли сейчас луч «есть ли земля». Лучи всей орды
-    // менеджер пускает одной пачкой в фоновых потоках и возвращает результат в ApplyGround.
-    internal bool PrepareGroundCheck(out RaycastCommand cmd)
-    {
-        cmd = default;
-        if (transform.position.y < fallY || isKnocked || isInKnockback)
-            return false;
-
-        // Проверка земли максимум 20 раз/сек на зомби вместо каждого физического тика.
-        lod = player != null && Flat(player.position - transform.position).sqrMagnitude > farDistance * farDistance
-            ? farCheckMultiplier : 1f;
-        // Сглаживание движения нужно только вблизи: у дальних его не видно, а на 1000 тел оно стоит пару мс.
-        var interp = lod > 1f ? RigidbodyInterpolation.None : RigidbodyInterpolation.Interpolate;
-        if (rb.interpolation != interp) rb.interpolation = interp;
-
-        if (climbing || Time.time < nextGroundCheckTime)
-            return false;
-        nextGroundCheckTime = Time.time + 0.05f * lod;
-        cmd = new RaycastCommand(transform.position + Vector3.up * groundRayStartHeight, Vector3.down,
-            new QueryParameters(environmentMask, false, QueryTriggerInteraction.Ignore, false), slopeCheckDistance);
-        return true;
-    }
-
-    // Промах луча даёт нулевую нормаль: normal.y = 0 < minNormalY (склон до 80°), то есть «не на земле».
-    internal void ApplyGround(RaycastHit hit) => SetGround(hit.normal.y >= minNormalY, hit.normal);
-
-    // Шаг 2 физтика (ZombieHorde): движение (бывший FixedUpdate).
-    internal void FixedTick()
+    private void FixedUpdate()
     {
         if (transform.position.y < fallY)
         {
@@ -344,6 +296,13 @@ public class ZombieFollow : MonoBehaviour
 
         if (isKnocked || isInKnockback)
             return;
+
+        // Проверка земли максимум 20 раз/сек на зомби вместо каждого физического тика.
+        if (!climbing && Time.time >= nextGroundCheckTime)
+        {
+            nextGroundCheckTime = Time.time + 0.05f;
+            UpdateGround();
+        }
 
         if (jumping && Time.time < jumpStartTime + JumpMinAirTime)
         {
@@ -450,7 +409,7 @@ public class ZombieFollow : MonoBehaviour
         // StepAssist тоже делает физические запросы: не вызываем его каждый FixedUpdate.
         if (Time.time >= nextStepAssistTime)
         {
-            nextStepAssistTime = Time.time + 0.12f * lod;
+            nextStepAssistTime = Time.time + 0.12f;
             StepAssist(moveDirection);
         }
         Move(moveDirection);
@@ -473,7 +432,7 @@ public class ZombieFollow : MonoBehaviour
 
         if (Time.time >= nextSteerTime)
         {
-            nextSteerTime = Time.time + (steerInterval + (staggerChecks ? Random.Range(0f, steerInterval * 0.25f) : 0f)) * lod;
+            nextSteerTime = Time.time + steerInterval + (staggerChecks ? Random.Range(0f, steerInterval * 0.25f) : 0f);
             cachedDirectBlocked = IsBlocked(desired, lookAhead, out cachedBlockNormal);
 
             if (!cachedDirectBlocked)
@@ -681,7 +640,7 @@ public class ZombieFollow : MonoBehaviour
         rb.useGravity = true;
         rb.linearVelocity = new Vector3(dir.x * horizontalSpeed, verticalSpeed, dir.z * horizontalSpeed);
 
-        if (anim != null && anim.enabled && !string.IsNullOrEmpty(jumpTrigger))
+        if (anim != null && !string.IsNullOrEmpty(jumpTrigger))
             anim.SetTrigger(jumpTrigger);
     }
 
@@ -797,16 +756,19 @@ public class ZombieFollow : MonoBehaviour
     private void UpdateGround()
     {
         Vector3 start = transform.position + Vector3.up * groundRayStartHeight;
-        bool hitGround = Physics.Raycast(start, Vector3.down, out RaycastHit hit, slopeCheckDistance,
-            environmentMask, QueryTriggerInteraction.Ignore) && hit.normal.y >= minNormalY;
-        SetGround(hitGround, hit.normal);
-    }
-
-    private void SetGround(bool hitGround, Vector3 normal)
-    {
-        grounded = hitGround;
-        onValidSlope = hitGround && normal.y < 0.99999f;
-        groundNormal = hitGround ? normal : Vector3.up;
+        if (Physics.Raycast(start, Vector3.down, out RaycastHit hit, slopeCheckDistance,
+                environmentMask, QueryTriggerInteraction.Ignore) && hit.normal.y >= minNormalY)
+        {
+            grounded = true;
+            groundNormal = hit.normal;
+            onValidSlope = hit.normal.y < 0.99999f;
+        }
+        else
+        {
+            grounded = false;
+            onValidSlope = false;
+            groundNormal = Vector3.up;
+        }
     }
 
     private bool IsPlayerInReach(float range)
@@ -861,7 +823,7 @@ public class ZombieFollow : MonoBehaviour
         zhp.wasDamaged = false;
         stunUntil = Time.time + hitStunDuration;
         StopAttackAnimation();
-        if (anim != null && anim.enabled) anim.SetTrigger(DamagedHash);
+        if (anim != null) anim.SetTrigger(DamagedHash);
     }
 
     public void Knockback(Vector3 direction, float force)

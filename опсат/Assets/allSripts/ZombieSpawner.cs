@@ -8,452 +8,441 @@ public class ZombieSpawner : MonoBehaviour
     public class ZombieEntry
     {
         public GameObject prefab;
-
-        [Min(0f)]
-        public float spawnChance = 50f;
+        [Min(0f)] public float spawnChance = 50f;
+        [Min(1)] public int unlockWave = 1;
     }
 
-    [Header("Игрок")]
+    [Header("PLAYER")]
     public Transform player;
 
-    [Header("Виды зомби")]
+    [Header("ZOMBIE TYPES")]
     public ZombieEntry[] zombieEntries;
 
-    [Header("Расстояние спавна от игрока")]
-    [Min(1f)] public float minSpawnRadius = 8f;
-    [Min(1f)] public float maxSpawnRadius = 18f;
-    [Tooltip("Сколько мест проверить для одного зомби, прежде чем сдаться")]
-    [Min(1)] public int spawnPositionAttempts = 6;
+    [Header("SPAWN POSITION")]
+    [Min(1f)] public float minSpawnRadius = 12f;
+    [Min(1f)] public float maxSpawnRadius = 25f;
+    [Min(1)] public int spawnAttempts = 5;
+    public LayerMask groundLayer;
+    [Min(1f)] public float rayStartHeight = 20f;
+    [Min(1f)] public float rayDistance = 60f;
+    [Range(0f, 89f)] public float maxGroundSlope = 45f;
+    [Min(1f)] public float maxGroundHeightDifference = 15f;
+    [Min(0.1f)] public float spawnCheckRadius = 0.4f;
+    [Min(0.5f)] public float spawnCheckHeight = 1.8f;
+    [Min(0f)] public float spawnSurfaceOffset = 0.05f;
 
-    [Header("Поиск земли")]
-    public LayerMask groundLayer = ~0;
-    [Min(1f)] public float rayStartHeight = 10f;
-    [Min(1f)] public float rayDistance = 30f;
-
-    [Header("Проверка места (не в объектах)")]
-    [Tooltip("С чем зомби не должен пересекаться при появлении: стены, камни, деревья, другие зомби")]
-    public LayerMask blockerLayers = ~0;
-    [Min(0.1f)] public float zombieRadius = 0.45f;
-    [Min(0.5f)] public float zombieHeight = 1.8f;
-    [Tooltip("Насколько точка может быть выше/ниже игрока — отсекает крыши и ямы")]
-    [Min(0.5f)] public float maxHeightDiff = 2.5f;
-    [Tooltip("Максимальный уклон земли в месте появления, градусы")]
-    [Range(0f, 89f)] public float maxGroundSlope = 40f;
-
-    [Header("Настройки волн")]
-    [Min(1)] public int baseZombiesPerWave = 12;
+    [Header("WAVES")]
+    [Min(1)] public int baseZombiesPerWave = 15;
     [Min(0)] public int zombiesAddedPerWave = 5;
-    [Min(1)] public int maxZombiesPerWave = 100;
-    [Min(1f)] public float waveDuration = 60f;
+    [Tooltip("0 = без лимита")]
+    [Min(0)] public int maxZombiesPerWave = 0;
 
-    [Header("Отдых между волнами")]
-    [Min(0f)] public float restDuration = 20f;
-    [Min(1)] public int restEveryWaves = 5;
-
-    [Header("Размер пачек")]
-    [Min(1)] public int minPackSize = 5;
+    [Header("PACKS")]
+    [Min(1)] public int minPackSize = 3;
     [Min(1)] public int maxPackSize = 5;
+    [Min(0)] public int packSizeAddedPerWave = 1;
+    [Min(0.1f)] public float minPackInterval = 3f;
+    [Min(0.1f)] public float maxPackInterval = 6f;
 
-    [Tooltip("На сколько увеличивать размер пачки с каждой новой волной")]
-    [Min(0)] public int packSizeAddedEveryWave = 0;
+    [Header("REST")]
+    [Min(1)] public int restEveryWaves = 3;
+    [Min(0f)] public float restDuration = 60f;
 
-    [Header("Интервал между пачками")]
-    [Min(0.1f)] public float minSecondsBetweenPacks = 3f;
-    [Min(0.1f)] public float maxSecondsBetweenPacks = 6f;
+    [Header("OPTIMIZATION")]
+    [Min(1)] public int maxSpawnPerFrame = 3;
+    [Min(0.1f)] public float failedSpawnRetry = 1f;
+    [Min(0)] public int prewarmPerPrefab = 5;
+    [Min(0.5f)] public float cleanupInterval = 3f;
 
-    [Header("Орда")]
-    public bool enableHordeWaves = true;
-
-    [Tooltip("Во сколько раз увеличить количество зомби в волне орды")]
-    [Min(1f)] public float hordeZombieMultiplier = 1.5f;
-
-    [Tooltip("Во сколько раз быстрее появляются пачки во время орды")]
-    [Min(0.1f)] public float hordeSpawnSpeedMultiplier = 1.5f;
-
-    [Header("Производительность")]
-    [Min(1)] public int maxAliveZombies = 60;
-
-    [Min(0.05f)]
-    public float checkLimitInterval = 0.25f;
-
-    [Tooltip("Сколько зомби создавать за кадр — пачка растягивается на несколько кадров без фриза")]
-    [Min(1)] public int spawnsPerFrame = 2;
-
-    [Header("Текущее состояние")]
+    [Header("CURRENT STATE")]
     public int currentWave;
     public int zombiesThisWave;
     public int zombiesSpawned;
+    public int aliveZombies;
     public bool isResting;
-    public bool isHordeWave;
 
-    public System.Action<int, bool> OnWaveStart;
+    public System.Action<int> OnWaveStart;
     public System.Action OnRestStart;
     public System.Action OnRestEnd;
 
-    // Золотой угол: каждый следующий зомби выходит с другой стороны, направления равномерно покрывают круг.
-    const float GoldenAngle = 2.39996323f;
+    private readonly Dictionary<GameObject, Stack<GameObject>> pools = new Dictionary<GameObject, Stack<GameObject>>();
+    private readonly List<ZombiePoolMember> activeZombies = new List<ZombiePoolMember>(256);
+    private readonly List<ZombieEntry> availableEntries = new List<ZombieEntry>();
 
-    private readonly List<GameObject> aliveZombies =
-        new List<GameObject>(128);
-
-    // Точки спавна от генератора карты — запасной вариант, если на кольце вокруг игрока нет свободного места.
-    private ZombieSpawnPoint[] spawnPoints = System.Array.Empty<ZombieSpawnPoint>();
-
-    private GameObject[] cachedPrefabs = System.Array.Empty<GameObject>();
-    private float[] cumulativeWeights = System.Array.Empty<float>();
+    private Transform container;   // зомби живут здесь, а не под спавнером
     private float totalWeight;
-    private float nextAngle;
+    private Coroutine waveCoroutine;
 
-    void Start()
+    private void OnValidate()
     {
-        RebuildPrefabCache();
-        nextAngle = Random.value * Mathf.PI * 2f;
-        StartCoroutine(WaveLoop());
-    }
-
-    void OnValidate()
-    {
-        minSpawnRadius = Mathf.Max(1f, minSpawnRadius);
         maxSpawnRadius = Mathf.Max(minSpawnRadius, maxSpawnRadius);
-
-        spawnPositionAttempts = Mathf.Max(1, spawnPositionAttempts);
-
-        baseZombiesPerWave = Mathf.Max(1, baseZombiesPerWave);
-        maxZombiesPerWave = Mathf.Max(1, maxZombiesPerWave);
-        waveDuration = Mathf.Max(1f, waveDuration);
-        restEveryWaves = Mathf.Max(1, restEveryWaves);
-
-        minPackSize = Mathf.Max(1, minPackSize);
         maxPackSize = Mathf.Max(minPackSize, maxPackSize);
-
-        minSecondsBetweenPacks =
-            Mathf.Max(0.1f, minSecondsBetweenPacks);
-
-        maxSecondsBetweenPacks =
-            Mathf.Max(minSecondsBetweenPacks, maxSecondsBetweenPacks);
-
-        maxAliveZombies = Mathf.Max(1, maxAliveZombies);
-        checkLimitInterval = Mathf.Max(0.05f, checkLimitInterval);
-        spawnsPerFrame = Mathf.Max(1, spawnsPerFrame);
-
-        hordeZombieMultiplier = Mathf.Max(1f, hordeZombieMultiplier);
-        hordeSpawnSpeedMultiplier =
-            Mathf.Max(0.1f, hordeSpawnSpeedMultiplier);
+        maxPackInterval = Mathf.Max(minPackInterval, maxPackInterval);
     }
 
-    IEnumerator WaveLoop()
+    private void Start()
+    {
+        // Статичный контейнер в корне сцены: не двигается вместе с игроком/спавнером.
+        container = new GameObject("ZombieContainer").transform;
+
+        Prewarm();
+
+        waveCoroutine = StartCoroutine(WaveLoop());
+        StartCoroutine(CleanupLoop());
+    }
+
+    // =====================================
+    // ВОЛНЫ
+    // =====================================
+
+    private IEnumerator WaveLoop()
     {
         while (true)
         {
             currentWave++;
 
-            // Отдых после каждой пятой волны
-            if (currentWave > 1 &&
-                (currentWave - 1) % restEveryWaves == 0)
+            if (currentWave > 1 && (currentWave - 1) % restEveryWaves == 0)
             {
                 isResting = true;
                 OnRestStart?.Invoke();
-
                 yield return new WaitForSeconds(restDuration);
-
                 isResting = false;
                 OnRestEnd?.Invoke();
             }
 
-            // Каждая пятая волна — орда
-            isHordeWave = enableHordeWaves &&
-                          currentWave % restEveryWaves == 0;
-
-            float hordeMultiplier =
-                isHordeWave ? hordeZombieMultiplier : 1f;
-
-            // Рассчитываем количество зомби в волне
-            long baseCount = (long)baseZombiesPerWave +
-                             (long)(currentWave - 1) * zombiesAddedPerWave;
-
-            zombiesThisWave = Mathf.Clamp(
-                Mathf.RoundToInt(
-                    Mathf.Min((float)baseCount * hordeMultiplier,
-                    maxZombiesPerWave)),
-                1,
-                maxZombiesPerWave
-            );
-
+            zombiesThisWave = CalculateWaveSize();
             zombiesSpawned = 0;
+            BuildAvailableEntries();
 
-            // Карта могла сгенерироваться позже спавнера или перегенерироваться — обновляем точки раз в волну.
-            RefreshSpawnPoints();
+            OnWaveStart?.Invoke(currentWave);
 
-            OnWaveStart?.Invoke(currentWave, isHordeWave);
-
-            float waveEndTime = Time.time + waveDuration;
-
-            // Спавним пачки до окончания волны
-            while (Time.time < waveEndTime &&
-                   zombiesSpawned < zombiesThisWave)
+            while (zombiesSpawned < zombiesThisWave)
             {
-                if (player == null)
+                if (player == null || availableEntries.Count == 0)
                 {
-                    yield return new WaitForSeconds(checkLimitInterval);
+                    yield return new WaitForSeconds(failedSpawnRetry);
                     continue;
                 }
 
-                int freeSlots = maxAliveZombies - AliveCount();
+                int bonus = (currentWave - 1) * packSizeAddedPerWave;
+                int packSize = Random.Range(minPackSize + bonus, maxPackSize + bonus + 1);
+                int toSpawn = Mathf.Min(packSize, zombiesThisWave - zombiesSpawned);
 
-                // Ожидаем, пока освободится место
-                if (freeSlots <= 0)
+                while (toSpawn > 0)
                 {
-                    yield return new WaitForSeconds(checkLimitInterval);
-                    continue;
-                }
+                    int spawnedThisFrame = 0;
 
-                // Размер пачки увеличивается с каждой волной
-                int packBonus =
-                    (currentWave - 1) * packSizeAddedEveryWave;
-
-                int packSize = Random.Range(minPackSize + packBonus, maxPackSize + packBonus + 1);
-
-                // Орда увеличивает размер пачки
-                if (isHordeWave)
-                {
-                    packSize = Mathf.CeilToInt(
-                        packSize * hordeMultiplier);
-                }
-
-                // Не превышаем оставшееся количество волны и лимит живых
-                packSize = Mathf.Min(packSize, zombiesThisWave - zombiesSpawned);
-                packSize = Mathf.Min(packSize, freeSlots);
-
-                // Пачка выходит одновременно, но с разных сторон; Instantiate размазан по кадрам.
-                for (int i = 0; i < packSize; i++)
-                {
-                    if (player == null)
-                        break;
-
-                    if (SpawnZombie())
+                    while (spawnedThisFrame < maxSpawnPerFrame && toSpawn > 0 && SpawnZombie())
+                    {
+                        toSpawn--;
                         zombiesSpawned++;
+                        spawnedThisFrame++;
+                    }
 
-                    if ((i + 1) % spawnsPerFrame == 0)
-                        yield return null;
+                    if (toSpawn > 0)
+                    {
+                        // Если что-то заспавнили — продолжаем в следующем кадре,
+                        // если нет подходящей позиции — ждём перед повтором.
+                        if (spawnedThisFrame > 0)
+                            yield return null;
+                        else
+                            yield return new WaitForSeconds(failedSpawnRetry);
+                    }
                 }
 
-                float waitTime = Random.Range(
-                    minSecondsBetweenPacks,
-                    maxSecondsBetweenPacks
-                );
-
-                if (isHordeWave)
-                {
-                    waitTime /= hordeSpawnSpeedMultiplier;
-                }
-
-                yield return new WaitForSeconds(waitTime);
+                yield return new WaitForSeconds(Random.Range(minPackInterval, maxPackInterval));
             }
-
-            CleanupDestroyedZombies();
         }
     }
 
-    bool SpawnZombie()
+    private int CalculateWaveSize()
     {
-        if (cachedPrefabs.Length == 0)
+        long count = baseZombiesPerWave + (long)(currentWave - 1) * zombiesAddedPerWave;
+
+        if (maxZombiesPerWave > 0)
+            count = System.Math.Min(count, maxZombiesPerWave);
+
+        return (int)System.Math.Min(System.Math.Max(1L, count), int.MaxValue);
+    }
+
+    // =====================================
+    // ТИПЫ ЗОМБИ
+    // =====================================
+
+    private void BuildAvailableEntries()
+    {
+        availableEntries.Clear();
+        totalWeight = 0f;
+
+        foreach (ZombieEntry e in zombieEntries)
+        {
+            if (e == null || e.prefab == null || e.spawnChance <= 0f || currentWave < e.unlockWave)
+                continue;
+
+            availableEntries.Add(e);
+            totalWeight += e.spawnChance;
+        }
+    }
+
+    private GameObject GetRandomPrefab()
+    {
+        float roll = Random.value * totalWeight;
+
+        foreach (ZombieEntry e in availableEntries)
+        {
+            roll -= e.spawnChance;
+            if (roll <= 0f)
+                return e.prefab;
+        }
+
+        return availableEntries[availableEntries.Count - 1].prefab;
+    }
+
+    // =====================================
+    // СПАВН
+    // =====================================
+
+    private bool SpawnZombie()
+    {
+        if (player == null || availableEntries.Count == 0)
             return false;
 
-        nextAngle += GoldenAngle + Random.Range(-0.35f, 0.35f);
-
-        Vector3 center = player.position;
-
-        if (!TryGetSpawnPosition(center, nextAngle, out Vector3 spawnPosition))
+        if (!TryGetSpawnPosition(out Vector3 position))
             return false;
 
         GameObject prefab = GetRandomPrefab();
+        GameObject zombie = GetFromPool(prefab);
 
-        if (prefab == null)
-            return false;
+        // ВАЖНО: отвязываем от спавнера, иначе зомби едут вместе с ним.
+        zombie.transform.SetParent(container);
 
-        Vector3 toPlayer = center - spawnPosition;
-        toPlayer.y = 0f;
-        Quaternion rotation = toPlayer.sqrMagnitude > 0.01f
-            ? Quaternion.LookRotation(toPlayer)
-            : Quaternion.identity;
+        // CharacterController может откатить позицию — выключаем на время телепорта.
+        CharacterController cc = zombie.GetComponent<CharacterController>();
+        if (cc != null) cc.enabled = false;
 
-        GameObject zombie = Instantiate(prefab, spawnPosition, rotation);
+        zombie.transform.SetPositionAndRotation(
+            position,
+            Quaternion.Euler(0f, Random.Range(0f, 360f), 0f)
+        );
 
-        // Шаблон зомби на сцене выключен, а Instantiate копирует это состояние — включаем клон.
-        zombie.SetActive(true);
-        aliveZombies.Add(zombie);
-        return true;
-    }
+        if (cc != null) cc.enabled = true;
 
-    // Место на кольце minSpawnRadius..maxSpawnRadius вокруг center в направлении angle (радианы).
-    // Не нашли свободное — берём точку генератора карты, ближайшую к этому направлению.
-    public bool TryGetSpawnPosition(Vector3 center, float angle, out Vector3 position)
-    {
-        for (int i = 0; i < spawnPositionAttempts; i++)
+        Rigidbody rb = zombie.GetComponent<Rigidbody>();
+        if (rb != null)
         {
-            float a = angle + (i == 0 ? 0f : Random.Range(-0.6f, 0.6f));
-            float radius = Random.Range(minSpawnRadius, maxSpawnRadius);
-
-            Vector3 candidate = center + new Vector3(
-                Mathf.Cos(a) * radius,
-                0f,
-                Mathf.Sin(a) * radius
-            );
-
-            if (IsFreeSpot(candidate, center.y, out position))
-                return true;
+#if UNITY_6000_0_OR_NEWER
+            rb.linearVelocity = Vector3.zero;
+#else
+            rb.velocity = Vector3.zero;
+#endif
+            rb.angularVelocity = Vector3.zero;
         }
 
-        return TryGetSpawnPoint(center, angle, out position);
-    }
+        ZombiePoolMember member = zombie.GetComponent<ZombiePoolMember>();
+        member.Register(activeZombies.Count);
+        activeZombies.Add(member);
 
-    // Земля под точкой: пологая, на уровне игрока (не крыша, не яма), и капсула зомби ни во что не упирается.
-    bool IsFreeSpot(Vector3 point, float referenceY, out Vector3 groundPoint)
-    {
-        groundPoint = default;
+        zombie.SetActive(true);
+        Physics.SyncTransforms();
 
-        Vector3 origin = new Vector3(point.x, referenceY + rayStartHeight, point.z);
-
-        if (!Physics.Raycast(origin, Vector3.down, out RaycastHit hit,
-                rayDistance, groundLayer, QueryTriggerInteraction.Ignore))
-            return false;
-
-        if (hit.normal.y < Mathf.Cos(maxGroundSlope * Mathf.Deg2Rad))
-            return false;
-
-        if (Mathf.Abs(hit.point.y - referenceY) > maxHeightDiff)
-            return false;
-
-        // Капсула приподнята над землёй, чтобы не задевать сам пол (вся карта на слое Ground вместе с домами).
-        float bottomY = zombieRadius + 0.25f;
-        float topY = Mathf.Max(bottomY, zombieHeight - zombieRadius);
-
-        if (Physics.CheckCapsule(
-                hit.point + Vector3.up * bottomY,
-                hit.point + Vector3.up * topY,
-                zombieRadius, blockerLayers, QueryTriggerInteraction.Ignore))
-            return false;
-
-        groundPoint = hit.point;
+        aliveZombies = activeZombies.Count;
         return true;
     }
 
-    bool TryGetSpawnPoint(Vector3 center, float angle, out Vector3 position)
+    private bool TryGetSpawnPosition(out Vector3 position)
     {
         position = default;
 
-        Vector3 wanted = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
-        ZombieSpawnPoint best = null;
-        float bestDot = -2f;
-        float maxDistance = maxSpawnRadius * 2f; // дальние точки не берём — иначе зомби идут через всю карту
+        Vector3 center = player.position;
+        int blockerMask = ~groundLayer.value; // землю при проверке места не учитываем
 
-        foreach (ZombieSpawnPoint point in spawnPoints)
+        for (int i = 0; i < spawnAttempts; i++)
         {
-            if (point == null)
-            {
-                RefreshSpawnPoints(); // карту перегенерировали — со следующего зомби будут новые точки
-                return false;
-            }
+            float angle = Random.value * Mathf.PI * 2f;
+            float radius = Random.Range(minSpawnRadius, maxSpawnRadius);
 
-            if (!point.isActiveAndEnabled)
+            Vector3 origin = center + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
+            origin.y = center.y + rayStartHeight;
+
+            if (!Physics.Raycast(origin, Vector3.down, out RaycastHit hit, rayDistance,
+                                 groundLayer, QueryTriggerInteraction.Ignore))
                 continue;
 
-            Vector3 offset = point.transform.position - center;
-            offset.y = 0f;
-            float distance = offset.magnitude;
+            // Реальная горизонтальная дистанция до точки на земле.
+            Vector3 flat = hit.point - center;
+            flat.y = 0f;
+            float dist = flat.magnitude;
 
-            if (distance < minSpawnRadius || distance > maxDistance)
+            if (dist < minSpawnRadius || dist > maxSpawnRadius)
                 continue;
 
-            float dot = Vector3.Dot(offset / distance, wanted);
-            if (dot > bestDot)
+            if (Vector3.Angle(hit.normal, Vector3.up) > maxGroundSlope)
+                continue;
+
+            if (Mathf.Abs(hit.point.y - center.y) > maxGroundHeightDifference)
+                continue;
+
+            Vector3 candidate = hit.point + Vector3.up * spawnSurfaceOffset;
+
+            float height = Mathf.Max(spawnCheckHeight, spawnCheckRadius * 2f);
+            Vector3 bottom = candidate + Vector3.up * spawnCheckRadius;
+            Vector3 top = candidate + Vector3.up * (height - spawnCheckRadius);
+
+            if (Physics.CheckCapsule(bottom, top, spawnCheckRadius, blockerMask,
+                                     QueryTriggerInteraction.Ignore))
+                continue;
+
+            position = candidate;
+            return true;
+        }
+
+        return false;
+    }
+
+    // =====================================
+    // ПУЛ
+    // =====================================
+
+    private void Prewarm()
+    {
+        if (zombieEntries == null) return;
+
+        foreach (ZombieEntry e in zombieEntries)
+        {
+            if (e == null || e.prefab == null || pools.ContainsKey(e.prefab))
+                continue;
+
+            pools[e.prefab] = new Stack<GameObject>();
+
+            for (int i = 0; i < prewarmPerPrefab; i++)
             {
-                bestDot = dot;
-                best = point;
+                GameObject obj = CreateZombie(e.prefab);
+                obj.SetActive(false);
+                pools[e.prefab].Push(obj);
             }
         }
-
-        if (best == null)
-            return false;
-
-        Vector2 jitter = Random.insideUnitCircle * 1.5f;
-        Vector3 p = best.transform.position + new Vector3(jitter.x, 0f, jitter.y);
-        return IsFreeSpot(p, center.y, out position);
     }
 
-    void RefreshSpawnPoints()
+    private GameObject CreateZombie(GameObject prefab)
     {
-        spawnPoints = FindObjectsByType<ZombieSpawnPoint>();
+        GameObject obj = Instantiate(prefab, container);
+
+        ZombiePoolMember member = obj.GetComponent<ZombiePoolMember>();
+        if (member == null)
+            member = obj.AddComponent<ZombiePoolMember>();
+
+        member.Initialize(this, prefab);
+        return obj;
     }
 
-    void RebuildPrefabCache()
+    private GameObject GetFromPool(GameObject prefab)
     {
-        List<GameObject> prefabs = new List<GameObject>();
-        List<float> weights = new List<float>();
-
-        totalWeight = 0f;
-
-        if (zombieEntries != null)
+        if (!pools.TryGetValue(prefab, out Stack<GameObject> pool))
         {
-            foreach (ZombieEntry entry in zombieEntries)
+            pool = new Stack<GameObject>();
+            pools[prefab] = pool;
+        }
+
+        while (pool.Count > 0)
+        {
+            GameObject obj = pool.Pop();
+            if (obj != null)
+                return obj;
+        }
+
+        GameObject created = CreateZombie(prefab);
+        created.SetActive(false);
+        return created;
+    }
+
+    public void ReturnToPool(ZombiePoolMember member)
+    {
+        if (member == null) return;
+
+        int index = member.ActiveIndex;
+
+        if (index < 0 || index >= activeZombies.Count || activeZombies[index] != member)
+            return;
+
+        RemoveActiveAt(index);
+        member.Unregister();
+
+        GameObject zombie = member.gameObject;
+        zombie.SetActive(false);
+        zombie.transform.SetParent(container);
+
+        if (member.OriginalPrefab != null && pools.TryGetValue(member.OriginalPrefab, out Stack<GameObject> pool))
+            pool.Push(zombie);
+        else
+            Destroy(zombie);
+
+        aliveZombies = activeZombies.Count;
+    }
+
+    // Удаление из списка за O(1): последний элемент встаёт на место удалённого.
+    private void RemoveActiveAt(int index)
+    {
+        int last = activeZombies.Count - 1;
+
+        if (index != last)
+        {
+            ZombiePoolMember moved = activeZombies[last];
+            activeZombies[index] = moved;
+            if (moved != null) moved.Register(index);
+        }
+
+        activeZombies.RemoveAt(last);
+    }
+
+    // Убирает из списка зомби, уничтоженные через Destroy.
+    private IEnumerator CleanupLoop()
+    {
+        WaitForSeconds wait = new WaitForSeconds(cleanupInterval);
+
+        while (true)
+        {
+            yield return wait;
+
+            for (int i = activeZombies.Count - 1; i >= 0; i--)
             {
-                if (entry == null ||
-                    entry.prefab == null ||
-                    entry.spawnChance <= 0f)
-                {
-                    continue;
-                }
-
-                totalWeight += entry.spawnChance;
-
-                prefabs.Add(entry.prefab);
-                weights.Add(totalWeight);
+                if (activeZombies[i] == null)
+                    RemoveActiveAt(i);
             }
+
+            aliveZombies = activeZombies.Count;
         }
-
-        cachedPrefabs = prefabs.ToArray();
-        cumulativeWeights = weights.ToArray();
     }
 
-    GameObject GetRandomPrefab()
-    {
-        if (cachedPrefabs.Length == 0 || totalWeight <= 0f)
-            return null;
-
-        float roll = Random.Range(0f, totalWeight);
-
-        for (int i = 0; i < cumulativeWeights.Length; i++)
-        {
-            if (roll <= cumulativeWeights[i])
-                return cachedPrefabs[i];
-        }
-
-        return cachedPrefabs[cachedPrefabs.Length - 1];
-    }
-
-    void CleanupDestroyedZombies()
-    {
-        aliveZombies.RemoveAll(zombie => zombie == null);
-    }
-
-    int AliveCount()
-    {
-        CleanupDestroyedZombies();
-        return aliveZombies.Count;
-    }
+    // =====================================
+    // ПУБЛИЧНЫЕ МЕТОДЫ
+    // =====================================
 
     public int GetWave() => currentWave;
-
     public bool IsResting() => isResting;
+    public int GetAliveCount() => activeZombies.Count;
 
-    public bool IsSwarmWave() => isHordeWave;
-
-    public int AliveZombieCount() => AliveCount();
-
-    void OnDrawGizmosSelected()
+    public void StopSpawning()
     {
-        if (player == null)
-            return;
+        if (waveCoroutine != null)
+        {
+            StopCoroutine(waveCoroutine);
+            waveCoroutine = null;
+        }
+    }
+
+    public void StartSpawning()
+    {
+        if (waveCoroutine == null)
+            waveCoroutine = StartCoroutine(WaveLoop());
+    }
+
+    // =====================================
+    // GIZMOS
+    // =====================================
+
+    private void OnDrawGizmosSelected()
+    {
+        if (player == null) return;
 
         Gizmos.color = Color.yellow;
         Gizmos.DrawWireSphere(player.position, minSpawnRadius);

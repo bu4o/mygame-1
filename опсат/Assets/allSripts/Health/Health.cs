@@ -109,7 +109,12 @@ public class Health : MonoBehaviour
         }
 
         // Убрал дублирующийся kill._killed++ который был здесь
-        Destroy(gameObject);
+        ZombiePoolMember pool = GetComponent<ZombiePoolMember>();
+
+        if (pool != null)
+            pool.ReturnToPool();
+        else
+            Destroy(gameObject);
     }
 
     public void AddDodge(float value)

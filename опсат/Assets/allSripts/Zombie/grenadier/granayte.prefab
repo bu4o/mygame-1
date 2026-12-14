@@ -63,7 +63,7 @@ MonoBehaviour:
   upwardsModifier: 0.5
   damageMask:
     serializedVersion: 2
-    m_Bits: 4294967295
+    m_Bits: 504063
   explosionEffect: {fileID: 8431587313856303566, guid: 1c5ff97b2a3599e429404b0d037a4e55, type: 3}
   explosionSound: {fileID: 0}
   soundVolume: 1
